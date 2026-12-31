@@ -1,57 +1,26 @@
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
+@import "tailwindcss";
 
 :root {
-  --bg: #f7f8fa;
-  --surface: #ffffff;
-  --surface-muted: #f1f5f9;
-  --primary: #176b56;
-  --primary-hover: #125643;
-  --primary-fg: #ffffff;
-  --heading: #17212b;
-  --body: #475569;
-  --muted: #64748b;
-  --border: #e2e8f0;
-  --success: #15803d;
-  --warning: #b45309;
-  --error: #b91c1c;
+  --background: #ffffff;
+  --foreground: #171717;
 }
 
-.dark {
-  --bg: #101513;
-  --surface: #18201d;
-  --surface-muted: #202a26;
-  --primary: #5dc5a2;
-  --primary-hover: #4bb592;
-  --primary-fg: #0b1814;
-  --heading: #f1f5f3;
-  --body: #cbd5d1;
-  --muted: #94a39c;
-  --border: #2b3731;
-  --success: #4ade80;
-  --warning: #fbbf24;
-  --error: #f87171;
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --font-sans: var(--font-geist-sans);
+  --font-mono: var(--font-geist-mono);
 }
 
-@layer base {
-  * {
-    @apply border-border;
+@media (prefers-color-scheme: dark) {
+  :root {
+    --background: #0a0a0a;
+    --foreground: #ededed;
   }
+}
 
-  html {
-    scroll-behavior: smooth;
-  }
-
-  body {
-    background-color: var(--bg);
-    color: var(--body);
-    font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
-    -webkit-font-smoothing: antialiased;
-  }
-
-  h1, h2, h3, h4, h5, h6 {
-    color: var(--heading);
-    letter-spacing: -0.02em;
-  }
+body {
+  background: var(--background);
+  color: var(--foreground);
+  font-family: Arial, Helvetica, sans-serif;
 }
