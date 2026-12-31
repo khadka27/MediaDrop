@@ -6,5 +6,8 @@ export default defineConfig({
     globals: true,
     root: './',
     include: ['**/*.e2e-spec.ts'],
+    env: {
+      BULLMQ_PREFIX: `mediadrop-e2e-${process.pid}`,
+    },
   },
 });

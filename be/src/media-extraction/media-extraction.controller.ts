@@ -12,6 +12,7 @@ import type { Request, Response } from 'express';
 import { Readable } from 'node:stream';
 import type { ReadableStream as NodeWebReadableStream } from 'node:stream/web';
 import { z } from 'zod';
+import { RateLimit } from '../security/rate-limit.guard.js';
 import { MediaExtractionService } from './media-extraction.service.js';
 import { ZodValidationPipe } from './pipes/zod-validation.pipe.js';
 import { MediaPreviewService } from './services/media-preview.service.js';
@@ -43,6 +44,7 @@ export class MediaExtractionController {
 
   @Post('extract')
   @HttpCode(200)
+  @RateLimit(30, 60, 'extract')
   async extract(
     @Body(new ZodValidationPipe(extractRequestSchema)) body: ExtractRequestDto,
     @Req() req: Request,

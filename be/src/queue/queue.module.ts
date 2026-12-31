@@ -16,8 +16,10 @@ import { DOWNLOAD_QUEUE } from './queue.constants.js';
         const host = configService.getOrThrow<string>('REDIS_HOST');
         const port = configService.getOrThrow<number>('REDIS_PORT');
         const password = configService.get<string>('REDIS_PASSWORD');
+        const prefix = configService.getOrThrow<string>('BULLMQ_PREFIX');
 
         return {
+          prefix,
           connection: {
             host,
             port,

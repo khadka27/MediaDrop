@@ -39,3 +39,22 @@ model DownloadJob {
   @@index([status, createdAt])
   @@index([platform])
 }
+
+model AuthorizedAccount {
+  id                    String    @id @default(cuid())
+  platform              String
+  providerAccountId     String
+  providerDisplayName   String?
+  encryptedAccessToken  String
+  encryptedRefreshToken String?
+  tokenType             String    @default("Bearer")
+  scopes                String[]
+  expiresAt             DateTime?
+  revokedAt             DateTime?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  @@unique([platform, providerAccountId])
+  @@index([platform, revokedAt])
+  @@index([updatedAt])
+}

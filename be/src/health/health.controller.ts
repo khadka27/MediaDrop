@@ -3,6 +3,7 @@ import { Controller, Get } from '@nestjs/common';
 import { Queue } from 'bullmq';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { DOWNLOAD_QUEUE } from '../queue/queue.constants.js';
+import { SkipRateLimit } from '../security/rate-limit.guard.js';
 
 interface HealthCheckResponse {
   status: 'ok' | 'degraded';
@@ -22,6 +23,7 @@ export class HealthController {
   ) {}
 
   @Get()
+  @SkipRateLimit()
   async check(): Promise<HealthCheckResponse> {
     const postgres = await this.checkPostgres();
     const redis = await this.checkRedis();

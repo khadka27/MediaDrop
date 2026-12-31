@@ -1,4 +1,5 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
+import { SsrfGuardService } from '../../security/ssrf-guard.service.js';
 import { MediaExtractionError } from '../errors/media-extraction.error.js';
 import type { PlatformCapabilitySummary } from '../types/media-extraction.types.js';
 import { DailymotionAdapter } from './dailymotion.adapter.js';
@@ -17,6 +18,7 @@ import { YoutubeAdapter } from './youtube.adapter.js';
 @Injectable()
 export class PlatformAdapterRegistry {
   private readonly adapters: readonly PlatformAdapter[];
+  private readonly ssrfGuard: SsrfGuardService;
 
   constructor(
     youtubeAdapter: YoutubeAdapter,
@@ -30,7 +32,9 @@ export class PlatformAdapterRegistry {
     peertubeAdapter: PeerTubeAdapter,
     soundcloudAdapter: SoundCloudAdapter,
     genericAdapter: GenericAdapter,
+    @Optional() ssrfGuard?: SsrfGuardService,
   ) {
+    this.ssrfGuard = ssrfGuard ?? new SsrfGuardService();
     this.adapters = [
       youtubeAdapter,
       tiktokAdapter,
@@ -74,6 +78,15 @@ export class PlatformAdapterRegistry {
       throw new MediaExtractionError({
         code: 'INVALID_URL',
         message: 'URL hostname is invalid or contains embedded credentials',
+        retryable: false,
+      });
+    }
+
+    if (!this.ssrfGuard.isSafeExternalHttpUrlSync(parsedUrl.toString())) {
+      throw new MediaExtractionError({
+        code: 'INVALID_URL',
+        message:
+          'Private, loopback, link-local, or internal hostnames are blocked',
         retryable: false,
       });
     }

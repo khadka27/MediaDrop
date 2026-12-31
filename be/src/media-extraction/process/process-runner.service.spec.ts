@@ -96,4 +96,26 @@ describe('ProcessRunnerService', () => {
       },
     });
   });
+
+  it('isolates child process environment so backend secrets are never inherited', async () => {
+    const prevSecret = process.env.TOKEN_ENCRYPTION_KEY;
+    process.env.TOKEN_ENCRYPTION_KEY = 'super-secret-should-not-leak';
+    try {
+      const result = await runner.run(
+        process.execPath,
+        [
+          '-e',
+          'process.stdout.write(process.env.TOKEN_ENCRYPTION_KEY ?? "REDACTED")',
+        ],
+        { timeoutMs: 5000 },
+      );
+      expect(result.stdout).toBe('REDACTED');
+    } finally {
+      if (prevSecret === undefined) {
+        delete process.env.TOKEN_ENCRYPTION_KEY;
+      } else {
+        process.env.TOKEN_ENCRYPTION_KEY = prevSecret;
+      }
+    }
+  });
 });

@@ -29,6 +29,9 @@ export abstract class BasePlatformAdapter implements PlatformAdapter {
   buildExtractArgs(url: string, runtimeConfig: YtdlpRuntimeConfig): string[] {
     return [
       '--no-playlist',
+      '--no-exec',
+      '--proto',
+      'http,https',
       '--dump-single-json',
       '--no-warnings',
       '--no-color',
@@ -46,6 +49,9 @@ export abstract class BasePlatformAdapter implements PlatformAdapter {
   ): string[] {
     const args: string[] = [
       '--no-playlist',
+      '--no-exec',
+      '--proto',
+      'http,https',
       '--no-warnings',
       '--no-color',
       ...(options.onProgress
@@ -174,6 +180,14 @@ export abstract class BasePlatformAdapter implements PlatformAdapter {
 
   protected buildFormatSelector(options: DownloadOptions): string {
     if (options.formatId) {
+      if (!/^[A-Za-z0-9_.+-]{1,64}$/.test(options.formatId)) {
+        throw new MediaExtractionError({
+          code: 'EXTRACTION_FAILED',
+          message: 'Invalid formatId specifier',
+          platform: this.platform,
+          retryable: false,
+        });
+      }
       if (options.audioOnly) {
         return options.formatId;
       }

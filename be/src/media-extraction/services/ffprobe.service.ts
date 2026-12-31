@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { stat } from 'node:fs/promises';
+import path from 'node:path';
 import { z } from 'zod';
 import type { EnvConfig } from '../../config/env.schema.js';
 import { MediaExtractionError } from '../errors/media-extraction.error.js';
@@ -61,11 +62,21 @@ export class FfprobeService {
     options?: ExtractionOptions & { platform?: SupportedPlatform },
   ): Promise<ProbedMediaInfo> {
     const platform = options?.platform ?? 'generic';
-    const fileStats = await stat(filePath).catch(() => null);
+    if (!filePath || filePath.includes('\0')) {
+      throw new MediaExtractionError({
+        code: 'FFPROBE_FAILED',
+        message: 'Invalid file path supplied for probing',
+        platform,
+        retryable: false,
+      });
+    }
+
+    const resolvedPath = path.resolve(filePath);
+    const fileStats = await stat(resolvedPath).catch(() => null);
     if (!fileStats || !fileStats.isFile()) {
       throw new MediaExtractionError({
         code: 'FFPROBE_FAILED',
-        message: `Media file not found for probing: ${filePath}`,
+        message: `Media file not found for probing: ${resolvedPath}`,
         platform,
         retryable: false,
       });
@@ -76,11 +87,13 @@ export class FfprobeService {
       [
         '-v',
         'quiet',
+        '-protocol_whitelist',
+        'file,pipe',
         '-print_format',
         'json',
         '-show_format',
         '-show_streams',
-        filePath,
+        resolvedPath,
       ],
       {
         timeoutMs: options?.timeoutMs ?? this.defaultTimeoutMs,
@@ -143,7 +156,7 @@ export class FfprobeService {
     }
 
     return {
-      filePath,
+      filePath: resolvedPath,
       formatName: parsed.data.format?.format_name ?? 'unknown',
       durationSeconds: parsed.data.format?.duration ?? null,
       fileSizeBytes: parsed.data.format?.size ?? fileStats.size,

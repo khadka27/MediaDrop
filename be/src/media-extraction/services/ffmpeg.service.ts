@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import type { EnvConfig } from '../../config/env.schema.js';
+import { getOptionalConfig, type EnvConfig } from '../../config/env.schema.js';
 import { ProcessRunnerService } from '../process/process-runner.service.js';
 import type {
   AudioOutputFormat,
@@ -20,6 +20,7 @@ const WEBM_AUDIO_CODECS = new Set(['opus', 'vorbis']);
 export class FfmpegService {
   private readonly ffmpegBin: string;
   private readonly defaultTimeoutMs: number;
+  private readonly threads: number;
 
   constructor(
     private readonly processRunner: ProcessRunnerService,
@@ -29,6 +30,14 @@ export class FfmpegService {
     this.defaultTimeoutMs = configService.getOrThrow<number>(
       'DOWNLOAD_TIMEOUT_MS',
     );
+    const configuredThreads = getOptionalConfig(
+      configService,
+      'FFMPEG_THREADS',
+    );
+    this.threads =
+      typeof configuredThreads === 'number' && configuredThreads > 0
+        ? configuredThreads
+        : 2;
   }
 
   async packageVideo(params: {
@@ -69,9 +78,15 @@ export class FfmpegService {
         '-y',
         '-v',
         'error',
+        '-protocol_whitelist',
+        'file,pipe',
+        '-threads',
+        String(this.threads),
         ...inputArgs,
         ...codecArgs,
         ...containerArgs,
+        '-max_muxing_queue_size',
+        '1024',
         params.outputPath,
       ],
       {
@@ -124,11 +139,17 @@ export class FfmpegService {
         '-y',
         '-v',
         'error',
+        '-protocol_whitelist',
+        'file,pipe',
+        '-threads',
+        String(this.threads),
         '-i',
         params.inputPath,
         '-vn',
         ...codecArgs,
         ...containerArgs,
+        '-max_muxing_queue_size',
+        '1024',
         params.outputPath,
       ],
       {
@@ -175,6 +196,10 @@ export class FfmpegService {
         '-y',
         '-v',
         'error',
+        '-protocol_whitelist',
+        'file,pipe',
+        '-threads',
+        String(this.threads),
         '-i',
         inputPath,
         '-c',

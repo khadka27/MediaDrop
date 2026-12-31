@@ -8,6 +8,7 @@ import type {
   DownloadProgressReport,
   OutputContainerFormat,
 } from '../media-extraction/types/media-extraction.types.js';
+import { ResourceQuotaService } from '../security/resource-quota.service.js';
 import {
   type CompletedDownloadPayload,
   DownloadProgressService,
@@ -17,6 +18,7 @@ import { DOWNLOAD_QUEUE } from './queue.constants.js';
 export interface DownloadJobPayload {
   jobId: string;
   sourceUrl: string;
+  clientIp?: string;
   formatId?: string;
   maxHeight?: number;
   originalQuality?: boolean;
@@ -27,8 +29,15 @@ export interface DownloadJobPayload {
 export type CompletedDownloadJobResult = CompletedDownloadPayload;
 
 const PROGRESS_PUBLISH_INTERVAL_MS = 120;
+const WORKER_CONCURRENCY = Math.min(
+  16,
+  Math.max(1, Number(process.env.WORKER_CONCURRENCY || 2)),
+);
 
-@Processor(DOWNLOAD_QUEUE)
+@Processor(DOWNLOAD_QUEUE, {
+  concurrency: WORKER_CONCURRENCY,
+  lockDuration: 120000,
+})
 export class DownloadProcessor extends WorkerHost implements OnModuleDestroy {
   private readonly logger = new Logger(DownloadProcessor.name);
   private readonly activeJobIds = new Set<string>();
@@ -37,6 +46,7 @@ export class DownloadProcessor extends WorkerHost implements OnModuleDestroy {
     private readonly mediaExtractionService: MediaExtractionService,
     private readonly downloadArtifactService: DownloadArtifactService,
     private readonly progressService: DownloadProgressService,
+    private readonly resourceQuotaService: ResourceQuotaService,
   ) {
     super();
   }
@@ -149,6 +159,12 @@ export class DownloadProcessor extends WorkerHost implements OnModuleDestroy {
       throw error;
     } finally {
       this.activeJobIds.delete(trackingId);
+      if (job.data.clientIp) {
+        await this.resourceQuotaService.releaseClientJobSlot(
+          job.data.clientIp,
+          trackingId,
+        );
+      }
     }
   }
 

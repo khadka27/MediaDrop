@@ -24,6 +24,29 @@ export interface ProcessRunResult {
 
 const DEFAULT_MAX_OUTPUT_BYTES = 20 * 1024 * 1024;
 const KILL_GRACE_MS = 2000;
+const SAFE_CHILD_ENV_KEYS = [
+  'PATH',
+  'HOME',
+  'TMPDIR',
+  'TEMP',
+  'TMP',
+  'LANG',
+  'LC_ALL',
+  'SSL_CERT_FILE',
+  'SSL_CERT_DIR',
+  'NODE_ENV',
+] as const;
+
+function buildSanitizedChildEnv(): NodeJS.ProcessEnv {
+  const clean: NodeJS.ProcessEnv = {};
+  for (const key of SAFE_CHILD_ENV_KEYS) {
+    const val = process.env[key];
+    if (typeof val === 'string' && val.length > 0) {
+      clean[key] = val;
+    }
+  }
+  return clean;
+}
 
 @Injectable()
 export class ProcessRunnerService {
@@ -56,6 +79,7 @@ export class ProcessRunnerService {
       const child = spawn(command, [...args], {
         shell: false,
         cwd: options.cwd,
+        env: buildSanitizedChildEnv(),
         stdio: ['ignore', 'pipe', 'pipe'],
       });
 

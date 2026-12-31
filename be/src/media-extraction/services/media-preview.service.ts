@@ -5,6 +5,7 @@ import {
   NotFoundException,
   OnModuleDestroy,
   OnModuleInit,
+  Optional,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
@@ -13,8 +14,8 @@ import {
   randomUUID,
   timingSafeEqual,
 } from 'node:crypto';
-import net from 'node:net';
 import type { EnvConfig } from '../../config/env.schema.js';
+import { SsrfGuardService } from '../../security/ssrf-guard.service.js';
 import type {
   ExtractedMediaMetadata,
   MediaFormatInfo,
@@ -42,9 +43,14 @@ export class MediaPreviewService implements OnModuleInit, OnModuleDestroy {
   private readonly ttlMs: number;
   private readonly cleanupIntervalMs: number;
   private readonly backendPublicUrl: string;
+  private readonly ssrfGuard: SsrfGuardService;
   private cleanupTimer: NodeJS.Timeout | undefined;
 
-  constructor(configService: ConfigService<EnvConfig, true>) {
+  constructor(
+    configService: ConfigService<EnvConfig, true>,
+    @Optional() ssrfGuard?: SsrfGuardService,
+  ) {
+    this.ssrfGuard = ssrfGuard ?? new SsrfGuardService();
     const configuredSecret = configService.get<string>('DOWNLOAD_TOKEN_SECRET');
     this.tokenSecret = configuredSecret
       ? Buffer.from(configuredSecret, 'utf8')
@@ -189,19 +195,21 @@ export class MediaPreviewService implements OnModuleInit, OnModuleDestroy {
     signal?: AbortSignal,
   ): Promise<{ buffer: Buffer; contentType: string }> {
     const entry = this.resolveEntry(token, 'thumbnail');
-    const controller = this.combineSignal(signal, PREVIEW_FETCH_TIMEOUT_MS);
 
     let response: Response;
     try {
-      response = await fetch(entry.targetUrl, {
-        method: 'GET',
-        headers: {
-          ...entry.headers,
-          Accept: 'image/*',
+      response = await this.ssrfGuard.safeFetch(
+        entry.targetUrl,
+        {
+          method: 'GET',
+          headers: {
+            ...entry.headers,
+            Accept: 'image/*',
+          },
+          signal,
         },
-        signal: controller.signal,
-        redirect: 'follow',
-      });
+        { timeoutMs: PREVIEW_FETCH_TIMEOUT_MS, maxRedirects: 4 },
+      );
     } catch {
       throw new BadGatewayException({
         error: {
@@ -232,21 +240,35 @@ export class MediaPreviewService implements OnModuleInit, OnModuleDestroy {
       });
     }
 
-    const arrayBuf = await response.arrayBuffer();
+    const declaredLength = Number(response.headers.get('content-length') ?? '');
     if (
-      arrayBuf.byteLength === 0 ||
-      arrayBuf.byteLength > MAX_THUMBNAIL_BYTES
+      Number.isFinite(declaredLength) &&
+      declaredLength > MAX_THUMBNAIL_BYTES
     ) {
+      await response.body?.cancel().catch(() => undefined);
       throw new BadGatewayException({
         error: {
           code: 'INVALID_THUMBNAIL_SIZE',
-          message: 'Thumbnail payload exceeded limits or was empty',
+          message: 'Thumbnail payload exceeded size limit',
+        },
+      });
+    }
+
+    const buffer = await this.readStreamWithCap(
+      response.body,
+      MAX_THUMBNAIL_BYTES,
+    );
+    if (buffer.byteLength === 0) {
+      throw new BadGatewayException({
+        error: {
+          code: 'INVALID_THUMBNAIL_SIZE',
+          message: 'Thumbnail payload was empty',
         },
       });
     }
 
     return {
-      buffer: Buffer.from(arrayBuf),
+      buffer,
       contentType,
     };
   }
@@ -260,23 +282,25 @@ export class MediaPreviewService implements OnModuleInit, OnModuleDestroy {
     response: Response;
   }> {
     const entry = this.resolveEntry(token, 'stream');
-    const controller = this.combineSignal(signal, PREVIEW_FETCH_TIMEOUT_MS);
 
     const requestHeaders: Record<string, string> = {
       ...entry.headers,
     };
-    if (rangeHeader) {
-      requestHeaders['Range'] = rangeHeader;
+    if (rangeHeader && /^bytes=(\d+-\d*|-\d+)$/.test(rangeHeader.trim())) {
+      requestHeaders['Range'] = rangeHeader.trim();
     }
 
     let response: Response;
     try {
-      response = await fetch(entry.targetUrl, {
-        method: 'GET',
-        headers: requestHeaders,
-        signal: controller.signal,
-        redirect: 'follow',
-      });
+      response = await this.ssrfGuard.safeFetch(
+        entry.targetUrl,
+        {
+          method: 'GET',
+          headers: requestHeaders,
+          signal,
+        },
+        { timeoutMs: PREVIEW_FETCH_TIMEOUT_MS, maxRedirects: 4 },
+      );
     } catch {
       throw new BadGatewayException({
         error: {
@@ -311,31 +335,45 @@ export class MediaPreviewService implements OnModuleInit, OnModuleDestroy {
   }
 
   isSafeExternalHttpUrl(rawUrl: string): boolean {
-    let parsed: URL;
+    return this.ssrfGuard.isSafeExternalHttpUrlSync(rawUrl);
+  }
+
+  private async readStreamWithCap(
+    body: ReadableStream<Uint8Array> | null,
+    maxBytes: number,
+  ): Promise<Buffer> {
+    if (!body) {
+      return Buffer.alloc(0);
+    }
+
+    const reader = body.getReader();
+    const chunks: Buffer[] = [];
+    let total = 0;
+
     try {
-      parsed = new URL(rawUrl);
-    } catch {
-      return false;
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) {
+          break;
+        }
+        if (value) {
+          total += value.byteLength;
+          if (total > maxBytes) {
+            await reader.cancel().catch(() => undefined);
+            throw new BadGatewayException({
+              error: {
+                code: 'INVALID_THUMBNAIL_SIZE',
+                message: 'Thumbnail payload exceeded size limit',
+              },
+            });
+          }
+          chunks.push(Buffer.from(value));
+        }
+      }
+      return Buffer.concat(chunks, total);
+    } finally {
+      reader.releaseLock();
     }
-
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-      return false;
-    }
-
-    const hostname = parsed.hostname.toLowerCase();
-    if (!hostname || hostname === 'localhost' || hostname.endsWith('.local')) {
-      return false;
-    }
-
-    const ipVersion = net.isIP(hostname);
-    if (ipVersion === 4 && this.isPrivateIpv4(hostname)) {
-      return false;
-    }
-    if (ipVersion === 6 && this.isPrivateIpv6(hostname)) {
-      return false;
-    }
-
-    return true;
   }
 
   private pickPlayablePreviewFormat(metadata: ExtractedMediaMetadata): {
@@ -390,7 +428,11 @@ export class MediaPreviewService implements OnModuleInit, OnModuleDestroy {
       };
     }
 
-    // 2. Fallback to progressive audio-only preview (e.g. SoundCloud, audio tracks)
+    if (metadata.hasVideo) {
+      return null;
+    }
+
+    // 2. Progressive audio-only preview for audio-only media (e.g. SoundCloud)
     const audioCandidates = metadata.formats.filter((fmt: MediaFormatInfo) => {
       if (!fmt.url || !this.isSafeExternalHttpUrl(fmt.url)) {
         return false;
@@ -497,53 +539,5 @@ export class MediaPreviewService implements OnModuleInit, OnModuleDestroy {
     }
 
     return { tokenId, expiresAtMs };
-  }
-
-  private combineSignal(
-    externalSignal: AbortSignal | undefined,
-    timeoutMs: number,
-  ): AbortController {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-    timer.unref();
-
-    if (externalSignal) {
-      if (externalSignal.aborted) {
-        controller.abort();
-      } else {
-        externalSignal.addEventListener('abort', () => controller.abort(), {
-          once: true,
-        });
-      }
-    }
-
-    return controller;
-  }
-
-  private isPrivateIpv4(ip: string): boolean {
-    const parts = ip.split('.').map(Number);
-    if (parts.length !== 4) {
-      return true;
-    }
-    const [a, b] = parts;
-    return (
-      a === 0 ||
-      a === 10 ||
-      a === 127 ||
-      (a === 169 && b === 254) ||
-      (a === 172 && b !== undefined && b >= 16 && b <= 31) ||
-      (a === 192 && b === 168)
-    );
-  }
-
-  private isPrivateIpv6(ip: string): boolean {
-    const normalized = ip.toLowerCase();
-    return (
-      normalized === '::1' ||
-      normalized === '::' ||
-      normalized.startsWith('fc') ||
-      normalized.startsWith('fd') ||
-      normalized.startsWith('fe80')
-    );
   }
 }

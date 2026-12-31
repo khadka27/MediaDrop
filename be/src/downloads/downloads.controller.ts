@@ -19,6 +19,7 @@ import { z } from 'zod';
 import { parseHttpRangeHeader } from '../media-extraction/http/http-range.util.js';
 import { ZodValidationPipe } from '../media-extraction/pipes/zod-validation.pipe.js';
 import { DownloadArtifactService } from '../media-extraction/services/download-artifact.service.js';
+import { RateLimit } from '../security/rate-limit.guard.js';
 import {
   DownloadsService,
   type DownloadJobSummary,
@@ -63,10 +64,16 @@ export class DownloadsController {
 
   @Post()
   @HttpCode(HttpStatus.ACCEPTED)
+  @RateLimit(20, 60, 'downloads')
   async create(
     @Body(new ZodValidationPipe(createDownloadSchema)) body: CreateDownloadDto,
+    @Req() req: Request,
   ): Promise<DownloadJobSummary> {
-    return this.downloadsService.enqueue(body);
+    const clientIp = (req.ip || req.socket?.remoteAddress || 'unknown').replace(
+      /^::ffff:/,
+      '',
+    );
+    return this.downloadsService.enqueue({ ...body, clientIp });
   }
 
   @Get('file/:token')
@@ -105,8 +112,12 @@ export class DownloadsController {
 
     const streamOptions =
       parsedRange.kind === 'single'
-        ? { start: parsedRange.start, end: parsedRange.end }
-        : undefined;
+        ? {
+            start: parsedRange.start,
+            end: parsedRange.end,
+            highWaterMark: 256 * 1024,
+          }
+        : { highWaterMark: 256 * 1024 };
 
     if (parsedRange.kind === 'single') {
       res.status(HttpStatus.PARTIAL_CONTENT);

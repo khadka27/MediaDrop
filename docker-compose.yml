@@ -3,12 +3,16 @@ services:
     image: postgres:16-alpine
     container_name: mediadrop-postgres
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-mediadrop}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-mediadrop}
       POSTGRES_DB: ${POSTGRES_DB:-mediadrop}
     ports:
-      - '${POSTGRES_PORT:-5432}:5432'
+      - '127.0.0.1:${POSTGRES_PORT:-5432}:5432'
+    networks:
+      - backend_internal
     volumes:
       - mediadrop_postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -25,9 +29,22 @@ services:
     image: redis:7-alpine
     container_name: mediadrop-redis
     restart: unless-stopped
-    command: redis-server --appendonly yes
+    security_opt:
+      - no-new-privileges:true
+    command:
+      [
+        'redis-server',
+        '--appendonly',
+        'yes',
+        '--maxmemory',
+        '256mb',
+        '--maxmemory-policy',
+        'allkeys-lru',
+      ]
     ports:
-      - '${REDIS_PORT:-6379}:6379'
+      - '127.0.0.1:${REDIS_PORT:-6379}:6379'
+    networks:
+      - backend_internal
     volumes:
       - mediadrop_redis_data:/data
     healthcheck:
@@ -35,6 +52,13 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
+
+networks:
+  backend_internal:
+    driver: bridge
+    internal: true
+  worker_egress:
+    driver: bridge
 
 volumes:
   mediadrop_postgres_data:

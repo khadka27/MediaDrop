@@ -1,10 +1,13 @@
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { randomUUID } from 'node:crypto';
+import { Redis } from 'ioredis';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readdir, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
-import type { EnvConfig } from '../../config/env.schema.js';
+import { getOptionalConfig, type EnvConfig } from '../../config/env.schema.js';
+import { REDIS_CLIENT } from '../../redis/redis.constants.js';
+import { SsrfGuardService } from '../../security/ssrf-guard.service.js';
 import type {
   PlatformAdapter,
   YtdlpRuntimeConfig,
@@ -94,15 +97,19 @@ export class YtdlpService {
   private readonly tempDir: string;
   private readonly defaultExtractTimeoutMs: number;
   private readonly defaultDownloadTimeoutMs: number;
+  private readonly metadataCacheTtlSec: number;
+  private readonly ssrfGuard: SsrfGuardService;
 
   constructor(
     private readonly processRunner: ProcessRunnerService,
     private readonly ffprobeService: FfprobeService,
     private readonly ffmpegService: FfmpegService,
     configService: ConfigService<EnvConfig, true>,
+    @Optional() ssrfGuard?: SsrfGuardService,
+    @Optional() @Inject(REDIS_CLIENT) private readonly redis?: Redis,
   ) {
     this.ytdlpBin = configService.getOrThrow<string>('YTDLP_BIN');
-    const jsRuntimes = configService.get<string>('YTDLP_JS_RUNTIMES');
+    const jsRuntimes = getOptionalConfig(configService, 'YTDLP_JS_RUNTIMES');
     this.runtimeConfig = jsRuntimes ? { jsRuntimes } : {};
     this.tempDir = configService.getOrThrow<string>('MEDIA_TEMP_DIR');
     this.defaultExtractTimeoutMs = configService.getOrThrow<number>(
@@ -111,6 +118,15 @@ export class YtdlpService {
     this.defaultDownloadTimeoutMs = configService.getOrThrow<number>(
       'DOWNLOAD_TIMEOUT_MS',
     );
+    const configuredTtl = getOptionalConfig(
+      configService,
+      'METADATA_CACHE_TTL_SEC',
+    );
+    this.metadataCacheTtlSec =
+      typeof configuredTtl === 'number' && configuredTtl >= 0
+        ? configuredTtl
+        : 120;
+    this.ssrfGuard = ssrfGuard ?? new SsrfGuardService();
   }
 
   async extractMetadata(
@@ -118,6 +134,20 @@ export class YtdlpService {
     url: string,
     options?: ExtractionOptions,
   ): Promise<ExtractedMediaMetadata> {
+    await this.ssrfGuard.assertSafePublicUrl(url);
+
+    const cacheKey = this.getMetadataCacheKey(adapter.platform, url);
+    if (this.redis && this.metadataCacheTtlSec > 0) {
+      const cached = await this.redis.get(cacheKey).catch(() => null);
+      if (cached) {
+        try {
+          return JSON.parse(cached) as ExtractedMediaMetadata;
+        } catch {
+          // Cache miss/corrupted entry -> fall through to live extraction
+        }
+      }
+    }
+
     const args = adapter.buildExtractArgs(url, this.runtimeConfig);
 
     let stdout: string;
@@ -137,7 +167,22 @@ export class YtdlpService {
     }
 
     const raw = this.parseMetadataJson(stdout, adapter);
-    return this.mapMetadata(raw, adapter, url);
+    const mapped = this.mapMetadata(raw, adapter, url);
+
+    if (this.redis && this.metadataCacheTtlSec > 0) {
+      await this.redis
+        .set(cacheKey, JSON.stringify(mapped), 'EX', this.metadataCacheTtlSec)
+        .catch(() => undefined);
+    }
+
+    return mapped;
+  }
+
+  private getMetadataCacheKey(platform: string, url: string): string {
+    const hash = createHash('sha256')
+      .update(`${platform}:${url}`)
+      .digest('hex');
+    return `mediadrop:meta:${hash}`;
   }
 
   async downloadMedia(

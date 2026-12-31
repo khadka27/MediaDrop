@@ -23,6 +23,7 @@ import type {
   DownloadJobPayload,
 } from '../queue/download.processor.js';
 import { DOWNLOAD_QUEUE } from '../queue/queue.constants.js';
+import { ResourceQuotaService } from '../security/resource-quota.service.js';
 
 export type PublicJobStatus =
   'PENDING' | 'PROCESSING' | 'COMPLETED' | 'FAILED' | 'CANCELLED';
@@ -33,6 +34,7 @@ export interface CreateDownloadInput {
   format: OutputContainerFormat;
   quality?: 'original' | number;
   formatId?: string;
+  clientIp?: string;
 }
 
 export interface DownloadJobProgressInfo {
@@ -75,6 +77,7 @@ export class DownloadsService {
     private readonly adapterRegistry: PlatformAdapterRegistry,
     private readonly mediaExtractionService: MediaExtractionService,
     private readonly progressService: DownloadProgressService,
+    private readonly resourceQuotaService: ResourceQuotaService,
   ) {}
 
   async enqueue(input: CreateDownloadInput): Promise<DownloadJobSummary> {
@@ -82,7 +85,12 @@ export class DownloadsService {
       input.url,
     );
 
+    await this.resourceQuotaService.assertTempStorageAvailable();
+
     const jobId = randomUUID();
+    const clientIp = input.clientIp || 'unknown';
+    await this.resourceQuotaService.acquireClientJobSlot(clientIp, jobId);
+
     const isOriginal = input.quality === 'original';
     const maxHeight =
       typeof input.quality === 'number' ? input.quality : undefined;
@@ -90,6 +98,7 @@ export class DownloadsService {
     const payload: DownloadJobPayload = {
       jobId,
       sourceUrl: normalizedUrl,
+      clientIp,
       formatId: input.formatId,
       maxHeight,
       originalQuality: isOriginal,
@@ -97,31 +106,36 @@ export class DownloadsService {
       audioOnly: input.mode === 'audio',
     };
 
-    const queuedEvent = this.progressService.buildEvent(jobId, 'queued', {
-      streamLabel: input.format,
-    });
-    await this.progressService.publish(queuedEvent);
+    try {
+      const queuedEvent = this.progressService.buildEvent(jobId, 'queued', {
+        streamLabel: input.format,
+      });
+      await this.progressService.publish(queuedEvent);
 
-    const job = await this.downloadQueue.add('media-download', payload, {
-      jobId,
-      attempts: 1,
-      removeOnComplete: { age: 3600 },
-      removeOnFail: { age: 3600 },
-    });
+      const job = await this.downloadQueue.add('media-download', payload, {
+        jobId,
+        attempts: 1,
+        removeOnComplete: { age: 3600 },
+        removeOnFail: { age: 3600 },
+      });
 
-    return {
-      jobId,
-      status: 'PENDING',
-      stage: 'queued',
-      progress: null,
-      progressInfo: this.toProgressInfo(queuedEvent),
-      sourceUrl: normalizedUrl,
-      platform: adapter.platform,
-      mode: input.mode,
-      format: input.format,
-      quality: input.quality ?? null,
-      createdAt: new Date(job.timestamp).toISOString(),
-    };
+      return {
+        jobId,
+        status: 'PENDING',
+        stage: 'queued',
+        progress: null,
+        progressInfo: this.toProgressInfo(queuedEvent),
+        sourceUrl: normalizedUrl,
+        platform: adapter.platform,
+        mode: input.mode,
+        format: input.format,
+        quality: input.quality ?? null,
+        createdAt: new Date(job.timestamp).toISOString(),
+      };
+    } catch (error) {
+      await this.resourceQuotaService.releaseClientJobSlot(clientIp, jobId);
+      throw error;
+    }
   }
 
   async getStatus(jobId: string): Promise<DownloadJobSummary> {
@@ -287,6 +301,12 @@ export class DownloadsService {
 
     const cancelled = aborted || removedFromQueue;
     if (cancelled) {
+      if (job?.data.clientIp) {
+        await this.resourceQuotaService.releaseClientJobSlot(
+          job.data.clientIp,
+          jobId,
+        );
+      }
       const cancelledEvent = this.progressService.buildEvent(
         jobId,
         'cancelled',

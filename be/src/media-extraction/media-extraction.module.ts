@@ -48,6 +48,9 @@ import { YtdlpService } from './services/ytdlp.service.js';
     PlatformAdapterRegistry,
     DownloadArtifactService,
     MediaPreviewService,
+    ProcessRunnerService,
+    FfmpegService,
+    FfprobeService,
   ],
 })
 export class MediaExtractionModule {}

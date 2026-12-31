@@ -189,6 +189,22 @@ export class DownloadArtifactService implements OnModuleInit, OnModuleDestroy {
         continue;
       }
       const fullPath = path.resolve(this.tempDir, entry.name);
+      if (entry.name === 'tool-uploads' || entry.name === 'owner-uploads') {
+        const subEntries = await readdir(fullPath, {
+          withFileTypes: true,
+        }).catch(() => []);
+        for (const sub of subEntries) {
+          const subPath = path.join(fullPath, sub.name);
+          const subStat = await stat(subPath).catch(() => null);
+          if (subStat && now - subStat.mtimeMs > this.ttlMs) {
+            await rm(subPath, { recursive: true, force: true }).catch(
+              () => undefined,
+            );
+            cleanedCount += 1;
+          }
+        }
+        continue;
+      }
       if (activeDirs.has(fullPath)) {
         continue;
       }
