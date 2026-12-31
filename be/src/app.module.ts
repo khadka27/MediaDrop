@@ -4,7 +4,9 @@ import { createObserveModule } from '@nestjs/observe';
 import { AppController } from './app.controller.js';
 import { AppService } from './app.service.js';
 import { validateEnv } from './config/env.schema.js';
+import { DownloadsModule } from './downloads/downloads.module.js';
 import { HealthModule } from './health/health.module.js';
+import { MediaExtractionModule } from './media-extraction/media-extraction.module.js';
 import { PrismaModule } from './prisma/prisma.module.js';
 import { QueueModule } from './queue/queue.module.js';
 
@@ -25,7 +27,9 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
       serviceId: 'media-drop-be',
     }),
     PrismaModule,
+    MediaExtractionModule,
     QueueModule,
+    DownloadsModule,
     HealthModule,
   ],
   controllers: [AppController],

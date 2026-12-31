@@ -39,6 +39,60 @@ describe('AppController (e2e)', () => {
     });
   });
 
+  it('/api/media/platforms (GET)', async () => {
+    const response = await request(app.getHttpServer())
+      .get('/api/media/platforms')
+      .expect(200);
+
+    expect(response.body).toHaveProperty('platforms');
+    const body = response.body as { platforms: Array<{ platform: string }> };
+    expect(body.platforms.map((p) => p.platform)).toEqual(
+      expect.arrayContaining([
+        'youtube',
+        'tiktok',
+        'instagram',
+        'x',
+        'facebook',
+        'reddit',
+        'vimeo',
+        'dailymotion',
+        'peertube',
+        'soundcloud',
+        'generic',
+      ]),
+    );
+  });
+
+  it('/api/media/extract (POST) rejects invalid URL protocol', async () => {
+    const response = await request(app.getHttpServer())
+      .post('/api/media/extract')
+      .send({ url: 'file:///etc/passwd' })
+      .expect(400);
+
+    expect(response.body).toMatchObject({
+      error: {
+        code: 'INVALID_URL',
+      },
+    });
+  });
+
+  it('/api/downloads (POST) rejects mismatched mode and format', async () => {
+    await request(app.getHttpServer())
+      .post('/api/downloads')
+      .send({
+        url: 'https://www.youtube.com/watch?v=aqz-KE-bpKQ',
+        mode: 'audio',
+        format: 'mp4',
+      })
+      .expect(400);
+  });
+
+  it('/api/downloads/file/:token (GET) rejects invalid token', async () => {
+    await request(app.getHttpServer())
+      .get('/api/downloads/file/invalid.token.value')
+      .expect(404);
+  });
+
   afterEach(async () => {
     await app.close();
   });

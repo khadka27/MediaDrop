@@ -1,12 +1,14 @@
 import { BullModule } from '@nestjs/bullmq';
 import { Module } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { EnvConfig } from '../config/env.schema.js';
+import type { EnvConfig } from '../config/env.schema.js';
+import { MediaExtractionModule } from '../media-extraction/media-extraction.module.js';
 import { DownloadProcessor } from './download.processor.js';
 import { DOWNLOAD_QUEUE } from './queue.constants.js';
 
 @Module({
   imports: [
+    MediaExtractionModule,
     BullModule.forRootAsync({
       inject: [ConfigService],
       useFactory: (configService: ConfigService<EnvConfig, true>) => {
