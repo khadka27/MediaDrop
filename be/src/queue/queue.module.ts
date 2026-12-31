@@ -1,0 +1,34 @@
+import { BullModule } from '@nestjs/bullmq';
+import { Module } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { EnvConfig } from '../config/env.schema.js';
+import { DownloadProcessor } from './download.processor.js';
+import { DOWNLOAD_QUEUE } from './queue.constants.js';
+
+@Module({
+  imports: [
+    BullModule.forRootAsync({
+      inject: [ConfigService],
+      useFactory: (configService: ConfigService<EnvConfig, true>) => {
+        const host = configService.getOrThrow<string>('REDIS_HOST');
+        const port = configService.getOrThrow<number>('REDIS_PORT');
+        const password = configService.get<string>('REDIS_PASSWORD');
+
+        return {
+          connection: {
+            host,
+            port,
+            ...(password ? { password } : {}),
+            maxRetriesPerRequest: null,
+          },
+        };
+      },
+    }),
+    BullModule.registerQueue({
+      name: DOWNLOAD_QUEUE,
+    }),
+  ],
+  providers: [DownloadProcessor],
+  exports: [BullModule],
+})
+export class QueueModule {}

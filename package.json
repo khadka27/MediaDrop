@@ -1,0 +1,23 @@
+{
+  "name": "media-drop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "MediaDrop — All-in-one social media video downloader",
+  "packageManager": "pnpm@11.21.0",
+  "scripts": {
+    "dev": "sh -c 'trap \"kill 0\" EXIT; pnpm --dir be start:dev & pnpm --dir fe dev & wait'",
+    "dev:fe": "pnpm --dir fe dev",
+    "dev:be": "pnpm --dir be start:dev",
+    "build": "pnpm --dir be build && pnpm --dir fe build",
+    "lint": "pnpm --dir be lint && pnpm --dir fe lint",
+    "format": "pnpm --dir be format && pnpm --dir fe format",
+    "format:check": "pnpm --dir be format:check && pnpm --dir fe format:check",
+    "typecheck": "pnpm --dir be typecheck && pnpm --dir fe typecheck",
+    "test": "pnpm --dir be test",
+    "test:e2e": "pnpm --dir be test:e2e",
+    "prisma:generate": "pnpm --dir be prisma:generate",
+    "prisma:migrate": "pnpm --dir be prisma:migrate",
+    "docker:up": "docker compose up -d",
+    "docker:down": "docker compose down"
+  }
+}

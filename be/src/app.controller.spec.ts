@@ -15,8 +15,12 @@ describe('AppController', () => {
   });
 
   describe('root', () => {
-    it('should return "Hello World!"', () => {
-      expect(appController.getHello()).toBe('Hello World!');
+    it('should return MediaDrop API metadata', () => {
+      expect(appController.getInfo()).toEqual({
+        name: 'MediaDrop API',
+        description: 'All-in-one social media video downloader backend',
+        status: 'ok',
+      });
     });
   });
 });
