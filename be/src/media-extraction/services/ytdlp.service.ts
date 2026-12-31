@@ -15,6 +15,7 @@ import type {
   AudioOutputFormat,
   DownloadedMediaResult,
   DownloadOptions,
+  DownloadProgressReport,
   ExtractedMediaMetadata,
   ExtractionOptions,
   MediaFormatInfo,
@@ -43,6 +44,8 @@ const ytdlpFormatSchema = z
     fps: z.number().finite().nonnegative().nullable().optional(),
     vcodec: z.string().nullable().optional(),
     acodec: z.string().nullable().optional(),
+    video_ext: z.string().nullable().optional(),
+    audio_ext: z.string().nullable().optional(),
     filesize: z.number().int().nonnegative().nullable().optional(),
     filesize_approx: z.number().int().nonnegative().nullable().optional(),
     tbr: z.number().finite().nonnegative().nullable().optional(),
@@ -50,6 +53,7 @@ const ytdlpFormatSchema = z
     abr: z.number().finite().nonnegative().nullable().optional(),
     protocol: z.string().nullable().optional(),
     format_note: z.string().nullable().optional(),
+    http_headers: z.record(z.string(), z.string()).optional(),
   })
   .passthrough();
 
@@ -141,6 +145,16 @@ export class YtdlpService {
     url: string,
     options: DownloadOptions = {},
   ): Promise<DownloadedMediaResult> {
+    options.onProgress?.({
+      stage: 'extracting',
+      percentage: null,
+      downloadedBytes: null,
+      totalBytes: null,
+      speedBytesPerSec: null,
+      etaSeconds: null,
+      streamLabel: null,
+    });
+
     const metadata = await this.extractMetadata(adapter, url, {
       timeoutMs: options.timeoutMs ?? this.defaultExtractTimeoutMs,
       signal: options.signal,
@@ -190,13 +204,46 @@ export class YtdlpService {
       this.runtimeConfig,
     );
 
+    let currentStreamLabel = isAudioMode ? 'audio' : 'media';
+
     try {
+      options.onProgress?.({
+        stage: 'downloading',
+        percentage: null,
+        downloadedBytes: null,
+        totalBytes: null,
+        speedBytesPerSec: null,
+        etaSeconds: null,
+        streamLabel: currentStreamLabel,
+      });
+
       await this.processRunner.run(this.ytdlpBin, args, {
         timeoutMs: options.timeoutMs ?? this.defaultDownloadTimeoutMs,
         signal: options.signal,
         cwd: rawDir,
         platform: adapter.platform,
         errorCodeOnFailure: 'EXTRACTION_FAILED',
+        onStdoutLine: (line) => {
+          if (line.startsWith('[download] Destination:')) {
+            if (/\.f\d+\./i.test(line)) {
+              currentStreamLabel =
+                line.toLowerCase().includes('.m4a') ||
+                line.toLowerCase().includes('.opus') ||
+                line.toLowerCase().includes('.webm')
+                  ? 'stream'
+                  : 'video';
+            }
+            return;
+          }
+
+          const progress = this.parseYtdlpProgressLine(
+            line,
+            currentStreamLabel,
+          );
+          if (progress) {
+            options.onProgress?.(progress);
+          }
+        },
       });
 
       const entries = await readdir(rawDir);
@@ -228,10 +275,21 @@ export class YtdlpService {
       const finalFileName = `${safeTitle}.${outputFormat}`;
       const finalFilePath = path.join(jobDir, finalFileName);
 
+      options.onProgress?.({
+        stage: 'merging',
+        percentage: null,
+        downloadedBytes: null,
+        totalBytes: null,
+        speedBytesPerSec: null,
+        etaSeconds: null,
+        streamLabel: outputFormat,
+      });
+
       let remuxMode: DownloadedMediaResult['remuxMode'] = 'lossless-copy';
 
       if (isAudioMode) {
-        const audioFormat = outputFormat as AudioOutputFormat;
+        const audioFormat: AudioOutputFormat =
+          outputFormat === 'm4a' ? 'm4a' : 'mp3';
         const sourceAudioCodec = rawProbe.audioStreams[0]?.codec ?? null;
         if (
           rawFileName.toLowerCase().endsWith(`.${audioFormat}`) &&
@@ -254,7 +312,10 @@ export class YtdlpService {
           remuxMode = packaged.remuxMode;
         }
       } else {
-        const videoFormat = outputFormat as VideoOutputFormat;
+        const videoFormat: VideoOutputFormat =
+          outputFormat === 'webm' || outputFormat === 'mkv'
+            ? outputFormat
+            : 'mp4';
         const sourceVideoCodec = rawProbe.videoStreams[0]?.codec ?? null;
         const sourceAudioCodec = rawProbe.audioStreams[0]?.codec ?? null;
         const packaged = await this.ffmpegService.packageVideo({
@@ -272,6 +333,16 @@ export class YtdlpService {
       }
 
       await rm(rawDir, { recursive: true, force: true });
+
+      options.onProgress?.({
+        stage: 'probing',
+        percentage: null,
+        downloadedBytes: null,
+        totalBytes: null,
+        speedBytesPerSec: null,
+        etaSeconds: null,
+        streamLabel: outputFormat,
+      });
 
       const finalProbe = await this.ffprobeService.probe(finalFilePath, {
         signal: options.signal,
@@ -303,6 +374,66 @@ export class YtdlpService {
       }
       throw error;
     }
+  }
+
+  private parseYtdlpProgressLine(
+    line: string,
+    streamLabel: string,
+  ): DownloadProgressReport | null {
+    if (line.startsWith('MEDIADROP_POSTPROCESS|')) {
+      return {
+        stage: 'merging',
+        percentage: null,
+        downloadedBytes: null,
+        totalBytes: null,
+        speedBytesPerSec: null,
+        etaSeconds: null,
+        streamLabel,
+      };
+    }
+
+    if (!line.startsWith('MEDIADROP_PROGRESS|')) {
+      return null;
+    }
+
+    const parts = line.split('|');
+    if (parts.length < 7) {
+      return null;
+    }
+
+    const downloadedBytes = this.parseNullableNumber(parts[2]);
+    const totalExact = this.parseNullableNumber(parts[3]);
+    const totalEstimate = this.parseNullableNumber(parts[4]);
+    const totalBytes = totalExact ?? totalEstimate;
+    const speedBytesPerSec = this.parseNullableNumber(parts[5]);
+    const etaSeconds = this.parseNullableNumber(parts[6]);
+
+    let percentage: number | null = null;
+    if (downloadedBytes !== null && totalBytes !== null && totalBytes > 0) {
+      percentage = Math.min(
+        100,
+        Math.max(0, Math.round((downloadedBytes / totalBytes) * 1000) / 10),
+      );
+    }
+
+    return {
+      stage: 'downloading',
+      percentage,
+      downloadedBytes,
+      totalBytes,
+      speedBytesPerSec,
+      etaSeconds:
+        etaSeconds !== null ? Math.max(0, Math.round(etaSeconds)) : null,
+      streamLabel,
+    };
+  }
+
+  private parseNullableNumber(raw?: string): number | null {
+    if (!raw || raw === 'NA' || raw === 'None') {
+      return null;
+    }
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) ? parsed : null;
   }
 
   private parseMetadataJson(
@@ -374,31 +505,49 @@ export class YtdlpService {
       return null;
     }
 
+    const parsedDims = this.parseDimensions(raw.resolution);
+    const width = raw.width ?? parsedDims.width;
+    const height = raw.height ?? parsedDims.height;
     const vcodec = this.normalizeCodec(raw.vcodec);
     const acodec = this.normalizeCodec(raw.acodec);
-    const width = raw.width ?? null;
-    const height = raw.height ?? null;
 
-    if (
-      vcodec === null &&
-      acodec === null &&
-      height === null &&
-      raw.resolution !== 'audio only'
-    ) {
-      return null;
-    }
+    const isExplicitAudioOnly =
+      raw.resolution === 'audio only' ||
+      raw.format_id.toLowerCase().includes('audio');
 
     const hasVideo =
-      vcodec !== null || (width !== null && height !== null && height > 0);
-    const hasAudio = acodec !== null || raw.resolution === 'audio only';
+      vcodec !== null ||
+      (!isExplicitAudioOnly && height !== null && height > 0);
+
+    // Treat omitted acodec on progressive containers (when acodec !== 'none') as
+    // potentially carrying muxed audio unless yt-dlp explicitly marked it 'none'.
+    const audioExplicitlyDisabled = raw.acodec === 'none';
+    const hasAudio =
+      acodec !== null ||
+      isExplicitAudioOnly ||
+      (!audioExplicitlyDisabled &&
+        hasVideo &&
+        raw.vcodec === undefined &&
+        raw.acodec === undefined);
+
+    if (!hasVideo && !hasAudio) {
+      return null;
+    }
 
     return {
       formatId: raw.format_id,
       ext: raw.ext ?? 'unknown',
       url: this.normalizeHttpUrl(raw.url),
+      ...(raw.http_headers ? { httpHeaders: raw.http_headers } : {}),
       resolution:
         raw.resolution ??
-        (width !== null && height !== null ? `${width}x${height}` : null),
+        (width !== null && height !== null
+          ? `${width}x${height}`
+          : height !== null
+            ? `${height}p`
+            : isExplicitAudioOnly
+              ? 'audio only'
+              : null),
       width,
       height,
       fps:
@@ -427,7 +576,6 @@ export class YtdlpService {
       if (
         !fmt.hasVideo ||
         fmt.height === null ||
-        fmt.width === null ||
         fmt.height < MIN_VIDEO_HEIGHT ||
         fmt.height > MAX_VIDEO_HEIGHT
       ) {
@@ -435,7 +583,8 @@ export class YtdlpService {
       }
 
       const fpsPart = fmt.fps !== null ? `${Math.round(fmt.fps)}` : 'na';
-      const key = `${fmt.height}x${fmt.width}:${fpsPart}:${fmt.ext}:${fmt.vcodec ?? 'unknown'}`;
+      const widthPart = fmt.width !== null ? `${fmt.width}` : 'na';
+      const key = `${fmt.height}x${widthPart}:${fpsPart}:${fmt.ext}:${fmt.vcodec ?? 'unknown'}`;
       const candidate: ResolutionOption = {
         label: this.formatResolutionLabel(fmt.height, fmt.fps),
         width: fmt.width,
@@ -464,6 +613,30 @@ export class YtdlpService {
     });
   }
 
+  private parseDimensions(rawResolution?: string | null): {
+    width: number | null;
+    height: number | null;
+  } {
+    if (!rawResolution) {
+      return { width: null, height: null };
+    }
+    const wxh = /^(\d+)x(\d+)$/i.exec(rawResolution.trim());
+    if (wxh) {
+      return {
+        width: Number(wxh[1]),
+        height: Number(wxh[2]),
+      };
+    }
+    const pMatch = /^(\d+)p(?:\d+)?$/i.exec(rawResolution.trim());
+    if (pMatch) {
+      return {
+        width: null,
+        height: Number(pMatch[1]),
+      };
+    }
+    return { width: null, height: null };
+  }
+
   private formatResolutionLabel(height: number, fps: number | null): string {
     const suffix = fps !== null && fps >= 50 ? `${Math.round(fps)}` : '';
     if (height >= 4320) {
@@ -488,9 +661,13 @@ export class YtdlpService {
   }
 
   private sanitizeFilename(rawName: string): string {
-    const withoutControlChars = [...rawName]
-      .filter((ch) => ch.charCodeAt(0) >= 32 && ch.charCodeAt(0) !== 127)
-      .join('');
+    let withoutControlChars = '';
+    for (const ch of rawName) {
+      const code = ch.codePointAt(0) ?? 0;
+      if (code >= 32 && code !== 127) {
+        withoutControlChars += ch;
+      }
+    }
     const cleaned = withoutControlChars
       .replace(/[<>:"/\\|?*]/g, ' ')
       .replace(/\s+/g, ' ')

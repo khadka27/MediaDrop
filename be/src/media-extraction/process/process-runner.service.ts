@@ -13,6 +13,7 @@ export interface ProcessRunOptions {
   maxOutputBytes?: number;
   platform?: SupportedPlatform;
   errorCodeOnFailure?: MediaErrorCode;
+  onStdoutLine?: (line: string) => void;
 }
 
 export interface ProcessRunResult {
@@ -47,6 +48,7 @@ export class ProcessRunnerService {
       let settled = false;
       let stdoutBytes = 0;
       let stderrBytes = 0;
+      let stdoutLineBuffer = '';
       const stdoutChunks: Buffer[] = [];
       const stderrChunks: Buffer[] = [];
       let killEscalationTimer: NodeJS.Timeout | undefined;
@@ -134,6 +136,17 @@ export class ProcessRunnerService {
           return;
         }
         stdoutChunks.push(chunk);
+
+        if (options.onStdoutLine) {
+          stdoutLineBuffer += chunk.toString('utf8');
+          const lines = stdoutLineBuffer.split(/\r?\n|\r/);
+          stdoutLineBuffer = lines.pop() ?? '';
+          for (const line of lines) {
+            if (line) {
+              options.onStdoutLine(line);
+            }
+          }
+        }
       });
 
       child.stderr.on('data', (chunk: Buffer) => {
@@ -185,6 +198,11 @@ export class ProcessRunnerService {
         }
         settled = true;
         cleanup();
+
+        if (options.onStdoutLine && stdoutLineBuffer) {
+          options.onStdoutLine(stdoutLineBuffer);
+          stdoutLineBuffer = '';
+        }
 
         const stdout = Buffer.concat(stdoutChunks).toString('utf8');
         const stderr = Buffer.concat(stderrChunks).toString('utf8');

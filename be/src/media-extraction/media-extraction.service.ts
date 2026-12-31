@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { PlatformAdapterRegistry } from './adapters/platform-adapter.registry.js';
 import { FfmpegService } from './services/ffmpeg.service.js';
 import { FfprobeService } from './services/ffprobe.service.js';
+import { MediaPreviewService } from './services/media-preview.service.js';
 import { YtdlpService } from './services/ytdlp.service.js';
 import type {
   DownloadedMediaResult,
@@ -21,6 +22,7 @@ export class MediaExtractionService {
     private readonly ytdlpService: YtdlpService,
     private readonly ffprobeService: FfprobeService,
     private readonly ffmpegService: FfmpegService,
+    private readonly mediaPreviewService: MediaPreviewService,
   ) {}
 
   listPlatforms(): PlatformCapabilitySummary[] {
@@ -34,7 +36,7 @@ export class MediaExtractionService {
     const { normalizedUrl, adapter } =
       this.adapterRegistry.validateAndResolve(rawUrl);
 
-    return this.withTrackedSignal(
+    const metadata = await this.withTrackedSignal(
       options?.requestId,
       options?.signal,
       (signal) =>
@@ -43,6 +45,18 @@ export class MediaExtractionService {
           signal,
         }),
     );
+
+    const preview =
+      this.mediaPreviewService.registerPreviewForMetadata(metadata);
+    const sanitizedFormats = metadata.formats.map(
+      ({ httpHeaders: _headers, ...rest }) => rest,
+    );
+
+    return {
+      ...metadata,
+      formats: sanitizedFormats,
+      preview,
+    };
   }
 
   async downloadMedia(

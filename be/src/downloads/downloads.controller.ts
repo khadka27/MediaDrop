@@ -4,14 +4,19 @@ import {
   Get,
   HttpCode,
   HttpStatus,
+  type MessageEvent,
   Param,
   Post,
+  Query,
+  Req,
   Res,
-  StreamableFile,
+  Sse,
 } from '@nestjs/common';
-import type { Response } from 'express';
+import type { Request, Response } from 'express';
 import { createReadStream } from 'node:fs';
+import type { Observable } from 'rxjs';
 import { z } from 'zod';
+import { parseHttpRangeHeader } from '../media-extraction/http/http-range.util.js';
 import { ZodValidationPipe } from '../media-extraction/pipes/zod-validation.pipe.js';
 import { DownloadArtifactService } from '../media-extraction/services/download-artifact.service.js';
 import {
@@ -67,24 +72,79 @@ export class DownloadsController {
   @Get('file/:token')
   async downloadFile(
     @Param('token') token: string,
-    @Res({ passthrough: true }) res: Response,
-  ): Promise<StreamableFile> {
+    @Query('disposition') disposition: string | undefined,
+    @Req() req: Request,
+    @Res() res: Response,
+  ): Promise<void> {
     const artifact = await this.downloadArtifactService.resolveArtifact(token);
+    const totalSize = artifact.fileSizeBytes;
+    const rangeHeader =
+      typeof req.headers.range === 'string' ? req.headers.range : undefined;
+    const parsedRange = parseHttpRangeHeader(rangeHeader, totalSize);
+
     const asciiFallback = artifact.fileName
       .replace(/[^\x20-\x7e]/g, '_')
       .replace(/["\\]/g, '_');
     const encodedName = encodeURIComponent(artifact.fileName);
+    const dispType = disposition === 'inline' ? 'inline' : 'attachment';
 
-    res.set({
-      'Content-Type': artifact.mimeType,
-      'Content-Length': String(artifact.fileSizeBytes),
-      'Content-Disposition': `attachment; filename="${asciiFallback}"; filename*=UTF-8''${encodedName}`,
-      'X-Content-Type-Options': 'nosniff',
-      'Cache-Control': 'private, no-store',
+    res.setHeader('Content-Type', artifact.mimeType);
+    res.setHeader('Accept-Ranges', 'bytes');
+    res.setHeader(
+      'Content-Disposition',
+      `${dispType}; filename="${asciiFallback}"; filename*=UTF-8''${encodedName}`,
+    );
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'private, no-store');
+
+    if (parsedRange.kind === 'unsatisfiable') {
+      res.setHeader('Content-Range', `bytes */${totalSize}`);
+      res.status(HttpStatus.REQUESTED_RANGE_NOT_SATISFIABLE).end();
+      return;
+    }
+
+    const streamOptions =
+      parsedRange.kind === 'single'
+        ? { start: parsedRange.start, end: parsedRange.end }
+        : undefined;
+
+    if (parsedRange.kind === 'single') {
+      res.status(HttpStatus.PARTIAL_CONTENT);
+      res.setHeader(
+        'Content-Range',
+        `bytes ${parsedRange.start}-${parsedRange.end}/${totalSize}`,
+      );
+      res.setHeader('Content-Length', String(parsedRange.length));
+    } else {
+      res.status(HttpStatus.OK);
+      res.setHeader('Content-Length', String(totalSize));
+    }
+
+    const stream = createReadStream(artifact.filePath, streamOptions);
+    await new Promise<void>((resolve) => {
+      const cleanup = (): void => {
+        if (!stream.destroyed) {
+          stream.destroy();
+        }
+        resolve();
+      };
+      stream.once('error', () => {
+        if (!res.headersSent) {
+          res.status(HttpStatus.INTERNAL_SERVER_ERROR).end();
+        } else if (!res.writableEnded) {
+          res.destroy();
+        }
+        cleanup();
+      });
+      res.once('finish', resolve);
+      res.once('close', cleanup);
+      stream.pipe(res);
     });
+  }
 
-    const stream = createReadStream(artifact.filePath);
-    return new StreamableFile(stream);
+  @Sse(':jobId/events')
+  streamEvents(@Param('jobId') jobId: string): Observable<MessageEvent> {
+    return this.downloadsService.streamJobEvents(jobId);
   }
 
   @Get(':jobId')

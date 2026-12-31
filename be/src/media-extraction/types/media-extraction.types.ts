@@ -19,6 +19,7 @@ export interface MediaFormatInfo {
   formatId: string;
   ext: string;
   url: string | null;
+  httpHeaders?: Record<string, string>;
   resolution: string | null;
   width: number | null;
   height: number | null;
@@ -37,9 +38,21 @@ export interface MediaFormatInfo {
   formatNote: string | null;
 }
 
+export interface MediaPreviewInfo {
+  available: boolean;
+  kind: 'video' | 'audio' | 'thumbnail-only';
+  streamUrl: string | null;
+  streamPath: string | null;
+  mimeType: string | null;
+  thumbnailUrl: string | null;
+  thumbnailPath: string | null;
+  expiresAt: string | null;
+  reason: string | null;
+}
+
 export interface ResolutionOption {
   label: string;
-  width: number;
+  width: number | null;
   height: number;
   fps: number | null;
   ext: string;
@@ -67,6 +80,7 @@ export interface ExtractedMediaMetadata {
   availableVideoFormats: VideoOutputFormat[];
   availableAudioFormats: AudioOutputFormat[];
   supportsOriginalQuality: boolean;
+  preview?: MediaPreviewInfo;
   resolutions: ResolutionOption[];
   formats: MediaFormatInfo[];
   extractedAt: string;
@@ -106,6 +120,26 @@ export interface ExtractionOptions {
   signal?: AbortSignal;
 }
 
+export type DownloadStage =
+  | 'queued'
+  | 'extracting'
+  | 'downloading'
+  | 'merging'
+  | 'probing'
+  | 'completed'
+  | 'failed'
+  | 'cancelled';
+
+export interface DownloadProgressReport {
+  stage: DownloadStage;
+  percentage: number | null;
+  downloadedBytes: number | null;
+  totalBytes: number | null;
+  speedBytesPerSec: number | null;
+  etaSeconds: number | null;
+  streamLabel: string | null;
+}
+
 export interface DownloadOptions {
   formatId?: string;
   maxHeight?: number;
@@ -114,6 +148,7 @@ export interface DownloadOptions {
   audioOnly?: boolean;
   timeoutMs?: number;
   signal?: AbortSignal;
+  onProgress?: (progress: DownloadProgressReport) => void;
 }
 
 export interface DownloadedMediaResult {

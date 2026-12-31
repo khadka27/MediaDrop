@@ -17,6 +17,7 @@ import { ProcessRunnerService } from './process/process-runner.service.js';
 import { DownloadArtifactService } from './services/download-artifact.service.js';
 import { FfmpegService } from './services/ffmpeg.service.js';
 import { FfprobeService } from './services/ffprobe.service.js';
+import { MediaPreviewService } from './services/media-preview.service.js';
 import { YtdlpService } from './services/ytdlp.service.js';
 
 @Module({
@@ -27,6 +28,7 @@ import { YtdlpService } from './services/ytdlp.service.js';
     FfmpegService,
     YtdlpService,
     DownloadArtifactService,
+    MediaPreviewService,
     YoutubeAdapter,
     TiktokAdapter,
     InstagramAdapter,
@@ -45,6 +47,7 @@ import { YtdlpService } from './services/ytdlp.service.js';
     MediaExtractionService,
     PlatformAdapterRegistry,
     DownloadArtifactService,
+    MediaPreviewService,
   ],
 })
 export class MediaExtractionModule {}

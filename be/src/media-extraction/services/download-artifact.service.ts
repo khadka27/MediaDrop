@@ -37,9 +37,7 @@ export interface IssuedDownloadLink {
 }
 
 @Injectable()
-export class DownloadArtifactService
-  implements OnModuleInit, OnModuleDestroy
-{
+export class DownloadArtifactService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(DownloadArtifactService.name);
   private readonly artifacts = new Map<string, RegisteredDownloadArtifact>();
   private readonly tokenSecret: Buffer;
@@ -204,7 +202,9 @@ export class DownloadArtifactService
     }
 
     if (cleanedCount > 0) {
-      this.logger.log(`Cleaned up ${cleanedCount} expired download artifact(s)`);
+      this.logger.log(
+        `Cleaned up ${cleanedCount} expired download artifact(s)`,
+      );
     }
 
     return cleanedCount;
@@ -227,7 +227,12 @@ export class DownloadArtifactService
     }
 
     const [tokenId, expiresRaw, signatureHex] = parts;
-    if (!tokenId || !expiresRaw || !signatureHex) {
+    if (
+      !tokenId ||
+      !expiresRaw ||
+      !signatureHex ||
+      !/^[0-9a-f]{64}$/i.test(signatureHex)
+    ) {
       return null;
     }
 

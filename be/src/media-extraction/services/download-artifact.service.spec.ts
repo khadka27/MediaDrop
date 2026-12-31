@@ -12,7 +12,9 @@ describe('DownloadArtifactService', () => {
   let tempRoot = '';
 
   beforeEach(async () => {
-    tempRoot = await mkdtemp(path.join(os.tmpdir(), 'mediadrop-artifact-test-'));
+    tempRoot = await mkdtemp(
+      path.join(os.tmpdir(), 'mediadrop-artifact-test-'),
+    );
   });
 
   afterEach(async () => {
@@ -39,7 +41,9 @@ describe('DownloadArtifactService', () => {
     return new DownloadArtifactService(configService);
   }
 
-  async function createDummyResult(jobName: string): Promise<DownloadedMediaResult> {
+  async function createDummyResult(
+    jobName: string,
+  ): Promise<DownloadedMediaResult> {
     const jobDir = path.join(tempRoot, jobName);
     await mkdir(jobDir, { recursive: true });
     const filePath = path.join(jobDir, 'video.mp4');
@@ -96,6 +100,12 @@ describe('DownloadArtifactService', () => {
     await expect(
       service.resolveArtifact(`${issued.token}tamper`),
     ).rejects.toBeInstanceOf(NotFoundException);
+
+    const swapped =
+      issued.token.slice(0, -2) + (issued.token.endsWith('00') ? 'ff' : '00');
+    await expect(service.resolveArtifact(swapped)).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
   });
 
   it('rejects expired tokens with GoneException and cleans up temp directory', async () => {

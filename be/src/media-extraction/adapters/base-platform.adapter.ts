@@ -48,7 +48,15 @@ export abstract class BasePlatformAdapter implements PlatformAdapter {
       '--no-playlist',
       '--no-warnings',
       '--no-color',
-      '--no-progress',
+      ...(options.onProgress
+        ? [
+            '--newline',
+            '--progress-template',
+            'download:MEDIADROP_PROGRESS|%(progress.status)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s',
+            '--progress-template',
+            'postprocess:MEDIADROP_POSTPROCESS|%(progress.status)s',
+          ]
+        : ['--no-progress']),
       ...this.getPlatformFlags(runtimeConfig),
       '-o',
       outputTemplate,
@@ -80,7 +88,8 @@ export abstract class BasePlatformAdapter implements PlatformAdapter {
       return error;
     }
 
-    const text = `${error.message}\n${error.details?.stderr ?? ''}`.toLowerCase();
+    const text =
+      `${error.message}\n${error.details?.stderr ?? ''}`.toLowerCase();
 
     if (
       text.includes('login required') ||

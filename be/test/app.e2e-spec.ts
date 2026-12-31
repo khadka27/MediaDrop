@@ -1,7 +1,12 @@
 import { INestApplication } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import request from 'supertest';
 import { App } from 'supertest/types.js';
+import { DownloadArtifactService } from './../src/media-extraction/services/download-artifact.service.js';
+import type { DownloadedMediaResult } from './../src/media-extraction/types/media-extraction.types.js';
 import { AppModule } from './../src/app.module.js';
 
 describe('AppController (e2e)', () => {
@@ -90,6 +95,84 @@ describe('AppController (e2e)', () => {
   it('/api/downloads/file/:token (GET) rejects invalid token', async () => {
     await request(app.getHttpServer())
       .get('/api/downloads/file/invalid.token.value')
+      .expect(404);
+  });
+
+  it('/api/downloads/file/:token (GET) supports HTTP Range 206 and 416', async () => {
+    const tempDir = await mkdtemp(
+      path.join(os.tmpdir(), 'mediadrop-e2e-range-'),
+    );
+    const filePath = path.join(tempDir, 'sample.mp4');
+    await writeFile(filePath, Buffer.from('0123456789abcdef'));
+
+    try {
+      const artifactService = app.get(DownloadArtifactService);
+      const dummyResult: DownloadedMediaResult = {
+        jobDir: tempDir,
+        filePath,
+        fileName: 'sample.mp4',
+        mimeType: 'video/mp4',
+        remuxMode: 'lossless-copy',
+        metadata: {
+          id: 'range-1',
+          sourceUrl: 'https://example.com/1',
+          webpageUrl: 'https://example.com/1',
+          platform: 'generic',
+          extractor: 'generic',
+          title: 'sample',
+          uploader: null,
+          channel: null,
+          durationSeconds: 1,
+          thumbnail: null,
+          hasVideo: true,
+          hasAudio: true,
+          availableVideoFormats: ['mp4', 'webm', 'mkv'],
+          availableAudioFormats: ['mp3', 'm4a'],
+          supportsOriginalQuality: true,
+          resolutions: [],
+          formats: [],
+          extractedAt: new Date().toISOString(),
+        },
+        probed: {
+          filePath,
+          formatName: 'mp4',
+          durationSeconds: 1,
+          fileSizeBytes: 16,
+          bitRate: null,
+          hasVideo: true,
+          hasAudio: true,
+          videoStreams: [],
+          audioStreams: [],
+        },
+      };
+
+      const issued = artifactService.registerArtifact(dummyResult, 'job-range');
+
+      const partial = await request(app.getHttpServer())
+        .get(issued.downloadPath)
+        .set('Range', 'bytes=4-9')
+        .expect(206);
+
+      expect(partial.headers['accept-ranges']).toBe('bytes');
+      expect(partial.headers['content-range']).toBe('bytes 4-9/16');
+      expect(partial.headers['content-length']).toBe('6');
+      expect(Buffer.from(partial.body).toString('utf8')).toBe('456789');
+
+      await request(app.getHttpServer())
+        .get(issued.downloadPath)
+        .set('Range', 'bytes=50-100')
+        .expect(416);
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('/api/media/thumbnail/:token and /api/media/preview/stream/:token reject invalid tokens', async () => {
+    await request(app.getHttpServer())
+      .get('/api/media/thumbnail/invalid.token.value')
+      .expect(404);
+    await request(app.getHttpServer())
+      .get('/api/media/preview/stream/invalid.token.value')
       .expect(404);
   });
 

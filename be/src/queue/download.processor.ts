@@ -1,13 +1,17 @@
 import { Processor, WorkerHost } from '@nestjs/bullmq';
 import { Logger, OnModuleDestroy } from '@nestjs/common';
 import { Job } from 'bullmq';
+import { MediaExtractionError } from '../media-extraction/errors/media-extraction.error.js';
 import { MediaExtractionService } from '../media-extraction/media-extraction.service.js';
 import { DownloadArtifactService } from '../media-extraction/services/download-artifact.service.js';
 import type {
-  ExtractedMediaMetadata,
+  DownloadProgressReport,
   OutputContainerFormat,
-  ProbedMediaInfo,
 } from '../media-extraction/types/media-extraction.types.js';
+import {
+  type CompletedDownloadPayload,
+  DownloadProgressService,
+} from './download-progress.service.js';
 import { DOWNLOAD_QUEUE } from './queue.constants.js';
 
 export interface DownloadJobPayload {
@@ -20,16 +24,9 @@ export interface DownloadJobPayload {
   audioOnly: boolean;
 }
 
-export interface CompletedDownloadJobResult {
-  downloadPath: string;
-  downloadUrl: string;
-  expiresAt: string;
-  fileName: string;
-  mimeType: string;
-  remuxMode: 'lossless-copy' | 'audio-transcode' | 'transcoded';
-  metadata: ExtractedMediaMetadata;
-  probed: ProbedMediaInfo;
-}
+export type CompletedDownloadJobResult = CompletedDownloadPayload;
+
+const PROGRESS_PUBLISH_INTERVAL_MS = 120;
 
 @Processor(DOWNLOAD_QUEUE)
 export class DownloadProcessor extends WorkerHost implements OnModuleDestroy {
@@ -39,6 +36,7 @@ export class DownloadProcessor extends WorkerHost implements OnModuleDestroy {
   constructor(
     private readonly mediaExtractionService: MediaExtractionService,
     private readonly downloadArtifactService: DownloadArtifactService,
+    private readonly progressService: DownloadProgressService,
   ) {
     super();
   }
@@ -52,8 +50,35 @@ export class DownloadProcessor extends WorkerHost implements OnModuleDestroy {
       `Processing download job ${trackingId} (${job.data.outputFormat}) for ${job.data.sourceUrl}`,
     );
 
+    let lastStage = '';
+    let lastPublishedAt = 0;
+
+    const emitProgress = (report: DownloadProgressReport): void => {
+      const now = Date.now();
+      const stageChanged = report.stage !== lastStage;
+      const isCompleteByte = report.percentage === 100;
+
+      if (
+        !stageChanged &&
+        !isCompleteByte &&
+        now - lastPublishedAt < PROGRESS_PUBLISH_INTERVAL_MS
+      ) {
+        return;
+      }
+
+      lastStage = report.stage;
+      lastPublishedAt = now;
+
+      const event = this.progressService.buildEvent(
+        trackingId,
+        report.stage,
+        report,
+      );
+      void this.progressService.publish(event);
+      void job.updateProgress(event).catch(() => undefined);
+    };
+
     try {
-      await job.updateProgress(15);
       const result = await this.mediaExtractionService.downloadMedia(
         job.data.sourceUrl,
         {
@@ -63,17 +88,16 @@ export class DownloadProcessor extends WorkerHost implements OnModuleDestroy {
           originalQuality: job.data.originalQuality,
           outputFormat: job.data.outputFormat,
           audioOnly: job.data.audioOnly,
+          onProgress: emitProgress,
         },
       );
 
-      await job.updateProgress(90);
       const issued = this.downloadArtifactService.registerArtifact(
         result,
         trackingId,
       );
-      await job.updateProgress(100);
 
-      return {
+      const completedPayload: CompletedDownloadJobResult = {
         downloadPath: issued.downloadPath,
         downloadUrl: issued.downloadUrl,
         expiresAt: issued.expiresAt,
@@ -83,6 +107,46 @@ export class DownloadProcessor extends WorkerHost implements OnModuleDestroy {
         metadata: result.metadata,
         probed: result.probed,
       };
+
+      const completedEvent = this.progressService.buildEvent(
+        trackingId,
+        'completed',
+        {
+          percentage: 100,
+          downloadedBytes: result.probed.fileSizeBytes,
+          totalBytes: result.probed.fileSizeBytes,
+          etaSeconds: 0,
+          streamLabel: job.data.outputFormat,
+          result: completedPayload,
+        },
+      );
+
+      await this.progressService.publish(completedEvent);
+      await job.updateProgress(completedEvent);
+
+      return completedPayload;
+    } catch (error) {
+      const isCancelled =
+        error instanceof MediaExtractionError && error.code === 'CANCELLED';
+      const errorCode =
+        error instanceof MediaExtractionError ? error.code : undefined;
+      const errorMessage =
+        error instanceof Error ? error.message : 'Download failed';
+
+      const terminalEvent = this.progressService.buildEvent(
+        trackingId,
+        isCancelled ? 'cancelled' : 'failed',
+        {
+          error: {
+            ...(errorCode ? { code: errorCode } : {}),
+            message: errorMessage,
+          },
+        },
+      );
+
+      await this.progressService.publish(terminalEvent);
+      await job.updateProgress(terminalEvent).catch(() => undefined);
+      throw error;
     } finally {
       this.activeJobIds.delete(trackingId);
     }
