@@ -1,0 +1,415 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  USER
+  ADMIN
+}
+
+enum JobStatus {
+  QUEUED
+  ANALYZING
+  READY
+  DOWNLOADING
+  MERGING
+  CONVERTING
+  VERIFYING
+  COMPLETED
+  FAILED
+  CANCELLED
+  EXPIRED
+}
+
+enum MediaKind {
+  VIDEO
+  AUDIO
+  THUMBNAIL
+  CAROUSEL
+}
+
+enum StorageDriver {
+  LOCAL
+  S3
+}
+
+model User {
+  id           String             @id @default(cuid())
+  email        String             @unique
+  passwordHash String
+  name         String?
+  role         UserRole           @default(USER)
+  isActive     Boolean            @default(true)
+  createdAt    DateTime           @default(now())
+  updatedAt    DateTime           @updatedAt
+
+  sessions          Session[]
+  connectedAccounts ConnectedAccount[]
+  analyses          MediaAnalysis[]
+  downloadJobs      DownloadJob[]
+  conversionJobs    ConversionJob[]
+  previews          Preview[]
+  auditLogs         AuditLog[]
+  apiKeys           ApiKey[]
+
+  @@index([role])
+}
+
+model Session {
+  id        String   @id @default(cuid())
+  tokenHash String   @unique
+  userId    String?
+  guestId   String?
+  ipHash    String?
+  userAgent String?
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  user User? @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([guestId])
+  @@index([expiresAt])
+}
+
+model ConnectedAccount {
+  id                    String    @id @default(cuid())
+  userId                String
+  platform              String
+  providerAccountId     String
+  providerDisplayName   String?
+  encryptedAccessToken  String
+  encryptedRefreshToken String?
+  scopes                String[]
+  expiresAt             DateTime?
+  revokedAt             DateTime?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, platform, providerAccountId])
+  @@index([userId, platform])
+}
+
+model Platform {
+  id               String   @id @default(cuid())
+  slug             String   @unique
+  name             String
+  shortName        String
+  description      String
+  supportLevel     String   @default("experimental")
+  enabled          Boolean  @default(true)
+  requiresAuth     Boolean  @default(false)
+  supportsVideo    Boolean  @default(true)
+  supportsAudio    Boolean  @default(true)
+  supportsPreview  Boolean  @default(true)
+  supportsSubtitles Boolean @default(false)
+  landingPath      String
+  notes            String?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  healthChecks PlatformHealth[]
+}
+
+model PlatformHealth {
+  id             String   @id @default(cuid())
+  platformSlug   String
+  status         String
+  successRate24h Float?
+  avgLatencyMs   Int?
+  lastError      String?
+  checkedAt      DateTime @default(now())
+
+  platform Platform @relation(fields: [platformSlug], references: [slug], onDelete: Cascade)
+
+  @@index([platformSlug, checkedAt])
+}
+
+model MediaAnalysis {
+  id                String    @id @default(cuid())
+  userId            String?
+  guestId           String?
+  platform          String
+  submittedUrlHash  String
+  canonicalUrl      String
+  externalMediaId   String?
+  status            JobStatus @default(QUEUED)
+  title             String?
+  description       String?
+  authorName        String?
+  authorUrl         String?
+  durationSeconds   Float?
+  thumbnailUrl      String?
+  width             Int?
+  height            Int?
+  aspectRatio       String?
+  fps               Float?
+  vcodec            String?
+  acodec            String?
+  container         String?
+  hasAudio          Boolean   @default(false)
+  hasSubtitles      Boolean   @default(false)
+  subtitlesJson     Json?
+  previewAvailable  Boolean   @default(false)
+  previewMode       String    @default("thumbnail_only")
+  downloadPermitted Boolean   @default(false)
+  permissionReason  String?
+  errorCode         String?
+  errorMessage      String?
+  expiresAt         DateTime
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  user         User?         @relation(fields: [userId], references: [id], onDelete: SetNull)
+  formats      MediaFormat[]
+  downloadJobs DownloadJob[]
+  previews     Preview[]
+
+  @@index([guestId, createdAt])
+  @@index([userId, createdAt])
+  @@index([platform, createdAt])
+  @@index([expiresAt])
+}
+
+model MediaFormat {
+  id                 String   @id @default(cuid())
+  analysisId         String
+  opaqueOptionId     String
+  rawFormatId        String
+  kind               String
+  label              String
+  qualityLabel       String
+  width              Int?
+  height             Int?
+  fps                Float?
+  vcodec             String?
+  acodec             String?
+  container          String
+  hasVideo           Boolean  @default(true)
+  hasAudio           Boolean  @default(false)
+  filesizeBytes      BigInt?
+  estimatedSizeBytes BigInt?
+  tbrKbps            Float?
+  abrKbps            Float?
+  isOriginal         Boolean  @default(false)
+  isRecommended      Boolean  @default(false)
+  needsMerge         Boolean  @default(false)
+  note               String?
+  createdAt          DateTime @default(now())
+
+  analysis MediaAnalysis @relation(fields: [analysisId], references: [id], onDelete: Cascade)
+
+  @@unique([analysisId, opaqueOptionId])
+  @@index([analysisId])
+}
+
+model StoredFile {
+  id            String        @id @default(cuid())
+  driver        StorageDriver @default(LOCAL)
+  storageKey    String        @unique
+  originalName  String
+  mimeType      String
+  sizeBytes     BigInt
+  sha256        String?
+  durationSec   Float?
+  width         Int?
+  height        Int?
+  verified      Boolean       @default(false)
+  isUpload      Boolean       @default(false)
+  ownerUserId   String?
+  ownerGuestId  String?
+  expiresAt     DateTime
+  deletedAt     DateTime?
+  createdAt     DateTime      @default(now())
+
+  downloadJobs   DownloadJob[]
+  conversionJobs ConversionJob[]
+  previews       Preview[]
+
+  @@index([expiresAt, deletedAt])
+  @@index([ownerGuestId])
+}
+
+model DownloadJob {
+  id                 String    @id @default(cuid())
+  userId             String?
+  guestId            String?
+  analysisId         String?
+  platform           String
+  sourceUrl          String
+  title              String
+  formatOptionId     String
+  rawFormatExpr      String
+  mediaKind          MediaKind @default(VIDEO)
+  outputFormat       String
+  qualityLabel       String?
+  audioBitrate       Int?
+  includeSubtitles   Boolean   @default(false)
+  subtitleLang       String?
+  status             JobStatus @default(QUEUED)
+  progressPercent    Float?
+  indeterminate      Boolean   @default(true)
+  downloadedBytes    BigInt    @default(0)
+  totalBytes         BigInt?
+  speedBytesPerSec   Float?
+  etaSeconds         Int?
+  stageMessage       String?
+  storedFileId       String?
+  errorCode          String?
+  errorMessage       String?
+  retryCount         Int       @default(0)
+  processingMs       Int?
+  expiresAt          DateTime?
+  completedAt        DateTime?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  user       User?          @relation(fields: [userId], references: [id], onDelete: SetNull)
+  analysis   MediaAnalysis? @relation(fields: [analysisId], references: [id], onDelete: SetNull)
+  storedFile StoredFile?    @relation(fields: [storedFileId], references: [id], onDelete: SetNull)
+
+  @@index([status, createdAt])
+  @@index([guestId, createdAt])
+  @@index([userId, createdAt])
+  @@index([platform, status])
+  @@index([expiresAt])
+}
+
+model ConversionJob {
+  id               String    @id @default(cuid())
+  userId           String?
+  guestId          String?
+  sourceFileId     String
+  storedFileId     String?
+  tool             String
+  inputFileName    String
+  outputFormat     String
+  optionsJson      Json?
+  status           JobStatus @default(QUEUED)
+  progressPercent  Float?
+  stageMessage     String?
+  metadataJson     Json?
+  errorCode        String?
+  errorMessage     String?
+  processingMs     Int?
+  expiresAt        DateTime?
+  completedAt      DateTime?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  user       User?       @relation(fields: [userId], references: [id], onDelete: SetNull)
+  storedFile StoredFile? @relation(fields: [storedFileId], references: [id], onDelete: SetNull)
+
+  @@index([status, createdAt])
+  @@index([guestId, createdAt])
+}
+
+model Preview {
+  id                String    @id @default(cuid())
+  analysisId        String
+  userId            String?
+  guestId           String?
+  status            JobStatus @default(QUEUED)
+  mode              String    @default("thumbnail_only")
+  embedUrl          String?
+  storedFileId      String?
+  durationSeconds   Float?
+  width             Int?
+  height            Int?
+  unavailableReason String?
+  expiresAt         DateTime
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  analysis   MediaAnalysis @relation(fields: [analysisId], references: [id], onDelete: Cascade)
+  user       User?         @relation(fields: [userId], references: [id], onDelete: SetNull)
+  storedFile StoredFile?   @relation(fields: [storedFileId], references: [id], onDelete: SetNull)
+
+  @@index([analysisId])
+  @@index([expiresAt])
+}
+
+model UsageEvent {
+  id         String   @id @default(cuid())
+  eventType  String
+  platform   String?
+  status     String
+  bytesCount BigInt   @default(0)
+  durationMs Int?
+  errorCode  String?
+  actorHash  String?
+  createdAt  DateTime @default(now())
+
+  @@index([eventType, createdAt])
+  @@index([platform, createdAt])
+}
+
+model DailyUsage {
+  id             String   @id @default(cuid())
+  date           DateTime @unique
+  analysesCount  Int      @default(0)
+  downloadsCount Int      @default(0)
+  failuresCount  Int      @default(0)
+  bytesServed    BigInt   @default(0)
+  updatedAt      DateTime @updatedAt
+}
+
+model AppSetting {
+  key         String   @id
+  value       String
+  description String?
+  updatedAt   DateTime @updatedAt
+}
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  actorId    String?
+  actorRole  String?
+  action     String
+  targetType String?
+  targetId   String?
+  ipHash     String?
+  details    Json?
+  createdAt  DateTime @default(now())
+
+  actor User? @relation(fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([action, createdAt])
+  @@index([actorId, createdAt])
+}
+
+model ApiKey {
+  id          String    @id @default(cuid())
+  userId      String
+  name        String
+  keyPrefix   String
+  keyHash     String    @unique
+  lastUsedAt  DateTime?
+  revokedAt   DateTime?
+  createdAt   DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model AbuseReport {
+  id            String   @id @default(cuid())
+  targetUrl     String
+  category      String
+  reporterEmail String
+  description   String
+  status        String   @default("open")
+  resolutionNote String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([status, createdAt])
+}
