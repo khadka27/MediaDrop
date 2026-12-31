@@ -30,8 +30,6 @@ export abstract class BasePlatformAdapter implements PlatformAdapter {
     return [
       '--no-playlist',
       '--no-exec',
-      '--proto',
-      'http,https',
       '--dump-single-json',
       '--no-warnings',
       '--no-color',
@@ -50,8 +48,6 @@ export abstract class BasePlatformAdapter implements PlatformAdapter {
     const args: string[] = [
       '--no-playlist',
       '--no-exec',
-      '--proto',
-      'http,https',
       '--no-warnings',
       '--no-color',
       ...(options.onProgress

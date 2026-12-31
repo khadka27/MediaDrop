@@ -205,7 +205,7 @@ export class DownloadProgressService implements OnModuleDestroy {
       }
       try {
         const parsed = JSON.parse(message) as DownloadProgressEvent;
-        for (const listener of [...listeners]) {
+        for (const listener of listeners) {
           listener(parsed);
         }
       } catch {
